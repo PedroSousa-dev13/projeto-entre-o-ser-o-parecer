@@ -2,7 +2,7 @@
 
 > Experiência web interativa de paralaxe filosófica: uma viagem pelas camadas da consciência, com retratos de filósofos, citações, constelações e efeitos visuais.
 
-🌐 **Site publicado:** https://pedrosousa-dev13.github.io/projeto-entre-o-ser-o-parecer/
+🌐 **Site publicado:** https://pedrosousa-dev13.gitlab.io/pessoal/projeto-entre-o-ser-o-parecer/
 
 ## O projeto
 
