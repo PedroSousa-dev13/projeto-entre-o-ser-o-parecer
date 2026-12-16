@@ -1,0 +1,18 @@
+image: alpine:3.20
+
+stages:
+  - pages
+
+pages:
+  stage: pages
+  script:
+    - apk add --no-cache git
+    - git fetch --no-tags --depth=1 origin gh-pages
+    - mkdir -p public
+    - git archive --format=tar FETCH_HEAD | tar -x -C public
+    - grep -rl '/ENTRE-O-SER-O-PARECER' public | xargs sed -i 's#/ENTRE-O-SER-O-PARECER#/pessoal/projeto-entre-o-ser-o-parecer#g' || true
+  artifacts:
+    paths:
+      - public
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
