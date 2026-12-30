@@ -4,10 +4,11 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 // Domínio público / CC0. Os ficheiros vivem em /music e só são descarregados
 // quando o utilizador reproduz (preload="none").
+const BASE_PATH = '/projeto-entre-o-ser-o-parecer';
 const TRACKS = [
-  { title: 'Sonata ao Luar', composer: 'Beethoven', src: 'music/beethoven-moonlight.mp3' },
-  { title: 'As Quatro Estações · Verão', composer: 'Vivaldi', src: 'music/vivaldi-summer.mp3' },
-  { title: 'Gymnopédie n.º 1', composer: 'Satie', src: 'music/satie-gymnopedie.mp3' },
+  { title: 'Sonata ao Luar', composer: 'Beethoven', src: `${BASE_PATH}/music/beethoven-moonlight.mp3` },
+  { title: 'As Quatro Estações · Verão', composer: 'Vivaldi', src: `${BASE_PATH}/music/vivaldi-summer.mp3` },
+  { title: 'Gymnopédie n.º 1', composer: 'Satie', src: `${BASE_PATH}/music/satie-gymnopedie.mp3` },
 ];
 
 export function MusicPlayer() {

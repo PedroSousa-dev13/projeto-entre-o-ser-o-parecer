@@ -13,21 +13,20 @@ export interface ParallaxLayerConfig {
 // Depth cues: far layers = slow drift, faint, blurred; near layers = quicker,
 // sharper. Drift is bounded (sine of scroll) so the fog field never slides away.
 export const PARALLAX_LAYERS_CONFIG: ParallaxLayerConfig[] = [
-  { depth: 1, blur: 3, opacity: 0.5, mouse: 6, scale: 1.02 },
-  { depth: 2, blur: 2.5, opacity: 0.55, mouse: 10, scale: 1.03 },
-  { depth: 3, blur: 2, opacity: 0.6, mouse: 14, scale: 1.04 },
-  { depth: 4, blur: 1.2, opacity: 0.7, mouse: 18, scale: 1.05 },
-  { depth: 5, blur: 0.6, opacity: 0.8, mouse: 22, scale: 1.06 },
-  { depth: 6, blur: 0, opacity: 0.9, mouse: 26, scale: 1.07 },
-  { depth: 7, blur: 0, opacity: 0.95, mouse: 30, scale: 1.08 },
-  { depth: 8, blur: 0, opacity: 1, mouse: 34, scale: 1.09 },
+  { depth: 1, blur: 3, opacity: 0.5, mouse: 12, scale: 1.02 },
+  { depth: 2, blur: 2.5, opacity: 0.55, mouse: 20, scale: 1.03 },
+  { depth: 3, blur: 2, opacity: 0.6, mouse: 28, scale: 1.04 },
+  { depth: 4, blur: 1.2, opacity: 0.7, mouse: 36, scale: 1.05 },
+  { depth: 5, blur: 0.6, opacity: 0.8, mouse: 44, scale: 1.06 },
+  { depth: 6, blur: 0, opacity: 0.9, mouse: 52, scale: 1.07 },
+  { depth: 7, blur: 0, opacity: 0.95, mouse: 60, scale: 1.08 },
+  { depth: 8, blur: 0, opacity: 1, mouse: 68, scale: 1.09 },
 ];
 
 const ATMOSPHERE_HUES = ['#a855f7', '#4ecdc4', '#d4a574', '#f472b6', '#60a5fa', '#34d399', '#a855f7', '#4ecdc4'];
 
 interface ParallaxLayerProps {
   config: ParallaxLayerConfig;
-  children?: React.ReactNode;
 }
 
 /**
@@ -35,13 +34,13 @@ interface ParallaxLayerProps {
  * frame by the landing's rAF loop, so scrolling never re-renders React and
  * the compositor interpolates nothing but transforms.
  */
-export const ParallaxLayer = memo<ParallaxLayerProps>(({ config, children }) => {
+export const ParallaxLayer = memo<ParallaxLayerProps>(({ config }) => {
   const { depth, blur, opacity, mouse, scale } = config;
   const hue = ATMOSPHERE_HUES[(depth - 1) % ATMOSPHERE_HUES.length];
 
   const rate = 0.00035 + depth * 0.00009;
   const phase = depth * 1.7;
-  const amp = 26 + depth * 9;
+  const amp = 40 + depth * 20;
 
   const style = {
     '--rate': rate,
@@ -49,7 +48,7 @@ export const ParallaxLayer = memo<ParallaxLayerProps>(({ config, children }) => 
     '--amp': `${amp}px`,
     '--rate2': rate * 0.6,
     '--phase2': phase + 2.1,
-    '--amp2': `${Math.round(amp * 0.35)}px`,
+    '--amp2': `${Math.round(amp * 0.5)}px`,
     '--mxm': mouse,
     '--mym': Math.round(mouse * 0.6),
     '--blur': `${blur}px`,
@@ -61,31 +60,24 @@ export const ParallaxLayer = memo<ParallaxLayerProps>(({ config, children }) => 
     `,
   } as React.CSSProperties;
 
-  return (
-    <div className="parallax-layer" style={style} data-depth={depth}>
-      <div className="layer-content">{children}</div>
-    </div>
-  );
+  return <div className="parallax-layer" style={style} data-depth={depth} />;
 });
 ParallaxLayer.displayName = 'ParallaxLayer';
 
 interface ParallaxSystemProps {
   prefersReducedMotion: boolean;
   isTouch: boolean;
-  renderLayer?: (config: ParallaxLayerConfig) => React.ReactNode;
   systemRef?: React.RefObject<HTMLDivElement>;
 }
 
-export const ParallaxSystem = memo<ParallaxSystemProps>(({ renderLayer, systemRef }) => (
+export const ParallaxSystem = memo<ParallaxSystemProps>(({ systemRef }) => (
   <div
     ref={systemRef}
     className="parallax-system"
     style={{ position: 'fixed', inset: 0, zIndex: 0, overflow: 'hidden' }}
   >
     {PARALLAX_LAYERS_CONFIG.map((config) => (
-      <ParallaxLayer key={config.depth} config={config}>
-        {renderLayer ? renderLayer(config) : null}
-      </ParallaxLayer>
+      <ParallaxLayer key={config.depth} config={config} />
     ))}
   </div>
 ));
