@@ -1,4 +1,4 @@
-# Runner local Windows (executor shell / Git Bash)
+# Runner local Windows (executor shell)
 stages:
   - pages
 
@@ -6,9 +6,12 @@ pages:
   stage: pages
   script:
     - git fetch --no-tags --depth=1 origin gh-pages
-    - mkdir -p public
-    - git archive --format=tar FETCH_HEAD | tar -x -C public
-    - grep -rl '/ENTRE-O-SER-O-PARECER' public | xargs sed -i 's#/ENTRE-O-SER-O-PARECER#/pessoal/projeto-entre-o-ser-o-parecer#g' || true
+    - New-Item -ItemType Directory -Force -Path public | Out-Null
+    - git archive --format=tar --output=site.tar FETCH_HEAD
+    - tar -xf site.tar -C public
+    - Remove-Item -Force site.tar
+    - $files = Get-ChildItem -Path public -Recurse -File | Select-String -SimpleMatch '/ENTRE-O-SER-O-PARECER' -List -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Path
+    - if ($files) { foreach ($f in $files) { $c = [System.IO.File]::ReadAllText($f); [System.IO.File]::WriteAllText($f, $c.Replace('/ENTRE-O-SER-O-PARECER', '/pessoal/projeto-entre-o-ser-o-parecer')) } }
   artifacts:
     paths:
       - public
