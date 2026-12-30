@@ -3,6 +3,8 @@
 import React, { useEffect, useRef, useMemo } from 'react';
 import Image from 'next/image';
 import { constellationSlug } from './ConstellationPage';
+import { PhilosopherFrame, type FrameMotif } from './PhilosopherFrame';
+import { SectionConstellation } from './SectionConstellation';
 
 type EraKey = 'antiquity' | 'imperial-rome' | 'baroque' | 'enlightenment' | 'romantic' | 'modern';
 
@@ -40,13 +42,6 @@ const EyeSvg: React.FC = () => (
     <circle cx="44" cy="44" r="3" fill="#f7e7c2" />
   </svg>
 );
-
-// Cada filósofo tem uma moldura diferente, com motivos ligados à sua obra:
-// academia, Liceu, mecânica cartesiana, unidade, fluxo, crítica, vontade,
-// império, libertação, linguagem e solidão existencial.
-type FrameMotif =
-  | 'academy' | 'lyceum' | 'mechanism' | 'unity' | 'empiricism' | 'critique'
-  | 'will' | 'empire' | 'freedom' | 'language' | 'existence';
 
 interface FramePersona {
   sigil: string;
@@ -139,18 +134,21 @@ const philosopherSeeds: Record<string, string> = {
 
 // Recortes 4:5 gerados de public/filosofos/, com os olhos a 50% da altura.
 // As fotos originais permanecem intactas (ver scripts/face_center.py).
+// Cada retrato são dois ficheiros: a pessoa recortada e a parede atrás dela
+// (gerados por scripts/portrait_layers.py). Separados, podem mover-se a
+// velocidades diferentes. O rosto está na mesma posição em todos.
 const philosopherPhotos: Record<string, string> = {
-  'Platão': 'centered/platao.jpg',
-  'Aristóteles': 'centered/aristoteles.jpg',
-  'Descartes': 'centered/descartes.jpg',
-  'Nietzsche': 'centered/nietzsche.jpg',
-  'Espinosa': 'centered/espinosa.jpg',
-  'Hume': 'centered/hume.jpg',
-  'Simone de Beauvoir': 'centered/beauvoir.jpg',
-  'Wittgenstein': 'centered/wittgenstein.jpg',
-  'Kant': 'centered/kant.jpg',
-  'Søren Kierkegaard': 'centered/kierkegaard.jpg',
-  'Marco Aurélio': 'centered/marco-aurelio.jpg',
+  'Platão': 'platao',
+  'Aristóteles': 'aristoteles',
+  'Descartes': 'descartes',
+  'Nietzsche': 'nietzsche',
+  'Espinosa': 'espinosa',
+  'Hume': 'hume',
+  'Simone de Beauvoir': 'beauvoir',
+  'Wittgenstein': 'wittgenstein',
+  'Kant': 'kant',
+  'Søren Kierkegaard': 'kierkegaard',
+  'Marco Aurélio': 'marco-aurelio',
 };
 
 interface PhilosopherSectionProps {
@@ -158,25 +156,22 @@ interface PhilosopherSectionProps {
   scrollProgress: number;
   prefersReducedMotion: boolean;
   isTouch: boolean;
+  onOpenConstellation?: (name: string, portrait: HTMLElement) => void;
 }
 
 interface EmergenceState {
   currentDepth: number;
-  scale: number;
   opacity: number;
   blur: number;
   brightness: number;
   contrast: number;
   saturate: number;
-  rotateY: number;
-  rotateX: number;
-  rotateZ: number;
-  translateY: number;
   glowIntensity: number;
 }
 
 // Emergência discreta: o retrato já está na página, mas vem da camada de fundo
-// (mais pequeno, desfocado, apagado) para a tona à medida que o scroll avança.
+// (desfocado, apagado) para a tona à medida que o scroll avança. A posição, a
+// escala e a inclinação vivem em CSS, a partir do --d escrito pelo loop rAF.
 // Não há duração própria nem overshoot — o estado é uma função do scroll,
 // pelo que voltar atrás apenas o devolve suavemente à camada de fundo.
 const calculateEmergence = (
@@ -188,16 +183,11 @@ const calculateEmergence = (
   if (prefersReducedMotion) {
     return {
       currentDepth: targetDepth,
-      scale: 1,
       opacity: 1,
       blur: 0,
       brightness: 1,
       contrast: 1,
       saturate: 1,
-      rotateY: 0,
-      rotateX: 0,
-      rotateZ: 0,
-      translateY: 0,
       glowIntensity: 0.12,
     };
   }
@@ -207,19 +197,18 @@ const calculateEmergence = (
 
   return {
     currentDepth: startDepth + (targetDepth - startDepth) * t,
-    scale: 0.978 + 0.022 * t,
     opacity: 0.55 + 0.45 * t,
     blur: Math.round(4 * (1 - t)),
     brightness: 0.84 + 0.16 * t,
     contrast: 0.94 + 0.06 * t,
     saturate: 0.86 + 0.14 * t,
-    rotateY: 0,
-    rotateX: 0,
-    rotateZ: 0,
-    translateY: 12 * (1 - t),
     glowIntensity: 0.08 + 0.08 * t,
   };
 };
+
+// Segundos de lanterna aberta por ciclo, em ecrãs táteis.
+const TOUCH_CYCLE = 10;
+const TOUCH_OPEN = 5.5;
 
 const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
 
@@ -228,13 +217,14 @@ const PhilosopherPortrait: React.FC<PhilosopherSectionProps> = ({
   scrollProgress,
   prefersReducedMotion,
   isTouch,
+  onOpenConstellation,
 }) => {
   const frameRef = useRef<HTMLDivElement>(null);
   const seed = philosopherSeeds[philosopher.name] || philosopher.name.toLowerCase().replace(/\\s+/g, '-');
   const persona = frameFor(philosopher.name, philosopher.color);
   const photo = philosopherPhotos[philosopher.name];
   const fallbackUrl = `/portraits/${seed}.svg`;
-  const localUrl = photo ? `/filosofos/${photo}` : '';
+  const localUrl = photo ? `/filosofos/camadas/${photo}.webp` : '';
   const hasPhoto = Boolean(localUrl);
 
   // isActive calculado localmente para evitar dependência de prop externa
@@ -250,7 +240,8 @@ const PhilosopherPortrait: React.FC<PhilosopherSectionProps> = ({
   const light = useRef({
     x: 0, y: 0, tx: 0, ty: 0,
     r: 0, rFrom: 0, rTo: 0, rStart: 0,
-    inside: false, raf: 0 as number | null,
+    cx: 0, cy: 0, tracking: false,
+    inside: false, raf: null as number | null,
   });
 
   const radius = () => {
@@ -261,7 +252,33 @@ const PhilosopherPortrait: React.FC<PhilosopherSectionProps> = ({
   const facePoint = () => {
     const el = frameRef.current;
     if (!el) return { x: 160, y: 140 };
-    return { x: el.clientWidth / 2, y: el.clientHeight * 0.35 };
+    return { x: el.clientWidth / 2, y: el.clientHeight * 0.42 };
+  };
+
+  // A frase viaja com a luz: junto às margens, o centro para antes de a
+  // moldura cortar as palavras.
+  const keepInside = (x: number, y: number) => {
+    const el = frameRef.current;
+    if (!el) return { x, y };
+    const mx = Math.min(el.clientWidth / 2, radius() * 0.8);
+    const my = Math.min(el.clientHeight / 2, radius() * 0.6);
+    return {
+      x: Math.max(mx, Math.min(el.clientWidth - mx, x)),
+      y: Math.max(my, Math.min(el.clientHeight - my, y)),
+    };
+  };
+
+  // O retrato inclina-se debaixo de um cursor parado, por isso a posição local
+  // recalcula-se a partir do centro atual da moldura, não do último evento.
+  const localPoint = () => {
+    const el = frameRef.current;
+    const s = light.current;
+    if (!el) return { x: 0, y: 0 };
+    const b = el.getBoundingClientRect();
+    return keepInside(
+      el.clientWidth / 2 + ((s.cx - b.left - b.width / 2) * el.clientWidth) / b.width,
+      el.clientHeight / 2 + ((s.cy - b.top - b.height / 2) * el.clientHeight) / b.height
+    );
   };
 
   const applyLight = () => {
@@ -292,11 +309,25 @@ const PhilosopherPortrait: React.FC<PhilosopherSectionProps> = ({
       const a = Math.min(el.clientWidth, el.clientHeight) * 0.08;
       s.tx = p.x + Math.sin(t * 0.7) * a * 1.4;
       s.ty = p.y + Math.sin(t * 1.1) * a;
+      // Sem cursor, a lanterna respira: revela a frase e devolve o rosto. Antes
+      // ficava sempre aberta e o retrato nunca se via por inteiro.
+      const open = t % TOUCH_CYCLE < TOUCH_OPEN;
+      if (open !== s.inside) {
+        s.inside = open;
+        setRadius(open ? radius() : 0);
+      }
     }
 
-    s.x += (s.tx - s.x) * 0.12;
-    s.y += (s.ty - s.y) * 0.12;
-    const k = Math.min(1, (now - s.rStart) / 600);
+    if (s.tracking && s.inside) {
+      const p = localPoint();
+      s.tx = p.x;
+      s.ty = p.y;
+    }
+
+    const follow = prefersReducedMotion ? 1 : 0.16;
+    s.x += (s.tx - s.x) * follow;
+    s.y += (s.ty - s.y) * follow;
+    const k = prefersReducedMotion ? 1 : Math.min(1, (now - s.rStart) / 600);
     s.r = s.rFrom + (s.rTo - s.rFrom) * easeOutCubic(k);
     applyLight();
 
@@ -334,7 +365,9 @@ const PhilosopherPortrait: React.FC<PhilosopherSectionProps> = ({
     if (!el) return;
     const s = light.current;
 
-    if (prefersReducedMotion) {
+    // Movimento reduzido sem cursor: a frase fica visível, parada. Com cursor,
+    // revela-se ao passar o rato como sempre, mas sem animação.
+    if (prefersReducedMotion && isTouch) {
       const p = facePoint();
       s.x = s.tx = p.x;
       s.y = s.ty = p.y;
@@ -353,16 +386,18 @@ const PhilosopherPortrait: React.FC<PhilosopherSectionProps> = ({
     }
 
     const onEnter = (e: PointerEvent) => {
-      const b = el.getBoundingClientRect();
-      openAt(e.clientX - b.left, e.clientY - b.top);
+      s.cx = e.clientX;
+      s.cy = e.clientY;
+      s.tracking = true;
+      const p = localPoint();
+      openAt(p.x, p.y);
     };
     const onMove = (e: PointerEvent) => {
-      const b = el.getBoundingClientRect();
-      s.tx = e.clientX - b.left;
-      s.ty = e.clientY - b.top;
+      s.cx = e.clientX;
+      s.cy = e.clientY;
     };
     const onLeave = () => close();
-    const onFocus = () => { const p = facePoint(); openAt(p.x, p.y); };
+    const onFocus = () => { s.tracking = false; const p = facePoint(); openAt(p.x, p.y); };
     const onBlur = () => close();
 
     el.addEventListener('pointerenter', onEnter);
@@ -382,15 +417,7 @@ const PhilosopherPortrait: React.FC<PhilosopherSectionProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefersReducedMotion, isTouch, isActive]);
 
-  const eyeOffsetX = `calc(var(--mx, 0) * 8 * ${emergence.opacity})`;
-  const eyeOffsetY = `calc(var(--my, 0) * 5 * ${emergence.opacity})`;
-
   const filter = `blur(${emergence.blur}px) brightness(${emergence.brightness}) contrast(${emergence.contrast}) saturate(${emergence.saturate})`;
-  const motionTransform = `
-    translate3d(${eyeOffsetX}, calc(${emergence.translateY}px + ${eyeOffsetY}), 0)
-    scale(${emergence.scale})
-  `;
-
   const glowStyle = {
     boxShadow: `
       0 0 ${40 * emergence.glowIntensity}px ${10 * emergence.glowIntensity}px ${philosopher.glowColor}${Math.round(emergence.glowIntensity * 255).toString(16).padStart(2, '0')},
@@ -399,6 +426,11 @@ const PhilosopherPortrait: React.FC<PhilosopherSectionProps> = ({
     `,
     borderRadius: '16px',
   };
+
+  const frameVars = {
+    ['--frame-accent' as string]: persona.accent,
+    ['--frame-rim' as string]: persona.rim,
+  } as React.CSSProperties;
 
   return (
     <div
@@ -416,12 +448,10 @@ const PhilosopherPortrait: React.FC<PhilosopherSectionProps> = ({
         className="portrait-motion"
         data-era={philosopher.era}
         style={{
-          transform: motionTransform,
-          transformOrigin: 'center center',
-          willChange: !prefersReducedMotion && scrollProgress > 0 && scrollProgress < 0.46 ? 'transform, filter' : 'auto',
+          willChange: !prefersReducedMotion && scrollProgress > 0 && scrollProgress < 0.46 ? 'filter' : 'auto',
           filter,
           color: philosopher.color,
-          transition: prefersReducedMotion ? 'none' : 'opacity 0.12s linear, filter 0.12s linear, transform 0.12s linear',
+          transition: prefersReducedMotion ? 'none' : 'filter 0.12s linear',
           viewTransitionName: prefersReducedMotion ? 'none' : `portrait-${constellationSlug(philosopher.name)}`,
         }}
       >
@@ -438,54 +468,22 @@ const PhilosopherPortrait: React.FC<PhilosopherSectionProps> = ({
           aria-hidden="true"
         />
 
-        <div className="portrait-era-frame" aria-hidden="true">
-          {philosopher.era === 'antiquity' && (
-            <>
-              {/* Meandro grego — topo e fundo */}
-              <span className="era-greek lado top" />
-              <span className="era-greek lado bottom" />
-              {/* Colunas dóricas nas laterais */}
-              <span className="era-greek coluna left">
-                <i className="capitel" /><i className="fuste" /><i className="base" />
-              </span>
-              <span className="era-greek coluna right">
-                <i className="capitel" /><i className="fuste" /><i className="base" />
-              </span>
-              {/* Cantos com roseta de bronze */}
-              <span className="era-greek canto tl" /><span className="era-greek canto tr" />
-              <span className="era-greek canto bl" /><span className="era-greek canto br" />
-            </>
-          )}
-        </div>
-
-        {/* Moldura própria de cada filósofo: o motivo muda com a sua obra. */}
-        <div
-          className="portrait-ornate"
-          data-persona={philosopher.name}
-          data-motif={persona.motif}
-          style={{
-            ['--frame-accent' as string]: persona.accent,
-            ['--frame-rim' as string]: persona.rim,
-          } as React.CSSProperties}
-          aria-hidden="true"
-        >
-          <span className="ornate-gear ornate-gear--tl"><GearSvg /></span>
-          <span className="ornate-gear ornate-gear--tr"><GearSvg /></span>
-          <span className="ornate-corner ornate-corner--tl"><MotifSvg motif={persona.motif} /></span>
-          <span className="ornate-corner ornate-corner--tr"><MotifSvg motif={persona.motif} /></span>
-          <span className="ornate-medallion"><span>{persona.sigil}</span></span>
-          <span className="ornate-compass"><CompassSvg /></span>
-          <span className="ornate-motif"><MotifSvg motif={persona.motif} /></span>
-          <span className="ornate-eye"><EyeSvg /></span>
-          <span className="ornate-plate">{philosopher.label}</span>
+        <div className="portrait-back" style={frameVars} aria-hidden="true">
+          <PhilosopherFrame motif={persona.motif} plane="back" />
         </div>
 
         <div
           className="portrait-container"
           ref={frameRef}
           tabIndex={0}
-          role="img"
-          aria-label={`${philosopher.name}. ${philosopher.deepLine}`}
+          role="button"
+          aria-label={`${philosopher.name}. ${philosopher.deepLine} Abrir a constelação.`}
+          onClick={(e) => onOpenConstellation?.(philosopher.name, e.currentTarget)}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
+            onOpenConstellation?.(philosopher.name, e.currentTarget);
+          }}
           style={{
             color: philosopher.color,
             pointerEvents: 'auto',
@@ -497,31 +495,34 @@ const PhilosopherPortrait: React.FC<PhilosopherSectionProps> = ({
             <p className="portrait-deep-line">&ldquo;{philosopher.deepLine}&rdquo;</p>
           </div>
 
-          {hasPhoto ? (
-            <Image
-              className="portrait-base portrait-surface"
-              src={localUrl}
-              alt=""
-              width={320}
-              height={400}
-              sizes="(max-width: 480px) 220px, (max-width: 768px) 260px, (max-width: 1024px) 280px, 320px"
-              quality={75}
-              decoding="async"
-              priority={philosopher.name === 'Platão'}
-              aria-hidden="true"
-              // As fotos já saem centradas do recorte 4:5; o translateY do CSS
-              // criava uma faixa vazia no topo e desalinhava o rosto.
-              style={{ objectPosition: '50% 50%', transform: 'none' }}
-            />
-          ) : (
-            <img
-              className="portrait-base portrait-surface"
-              src={fallbackUrl}
-              alt=""
-              decoding="async"
-              aria-hidden="true"
-            />
-          )}
+          {/* A máscara da lanterna fica no invólucro; a foto desliza por trás
+              dela, como se estivesse uns centímetros atrás da moldura. */}
+          <div className="portrait-surface portrait-planes" aria-hidden="true">
+            {hasPhoto ? (
+              <>
+                <Image
+                  className="portrait-wall"
+                  src={localUrl.replace('.webp', '-fundo.webp')}
+                  alt=""
+                  fill
+                  sizes="(max-width: 768px) 60vw, 30vw"
+                  decoding="async"
+                />
+                <Image
+                  className="portrait-base portrait-photo"
+                  src={localUrl}
+                  alt=""
+                  fill
+                  sizes="(max-width: 768px) 62vw, (max-width: 1920px) 30vw, 560px"
+                  quality={82}
+                  decoding="async"
+                  priority={philosopher.name === 'Platão'}
+                />
+              </>
+            ) : (
+              <img className="portrait-base portrait-photo" src={fallbackUrl} alt="" decoding="async" />
+            )}
+          </div>
           <div
             className="portrait-surface"
             style={{
@@ -548,6 +549,29 @@ const PhilosopherPortrait: React.FC<PhilosopherSectionProps> = ({
           <div className="portrait-ring" aria-hidden="true" />
         </div>
 
+        {/* Moldura própria de cada filósofo: a construção muda com a sua obra. */}
+        <div
+          className="portrait-ornate"
+          data-persona={philosopher.name}
+          data-motif={persona.motif}
+          style={frameVars}
+          aria-hidden="true"
+        >
+          <PhilosopherFrame motif={persona.motif} plane="front" />
+          {persona.motif === 'mechanism' && (
+            <>
+              <span className="ornate-gear ornate-gear--tl"><GearSvg /></span>
+              <span className="ornate-gear ornate-gear--tr"><GearSvg /></span>
+            </>
+          )}
+          <span className="ornate-medallion">{persona.sigil}</span>
+          <span className="ornate-boss ornate-boss--left">
+            {persona.motif === 'mechanism' ? <CompassSvg /> : <MotifSvg motif={persona.motif} />}
+          </span>
+          <span className="ornate-boss ornate-boss--right"><EyeSvg /></span>
+          <span className="ornate-plate">{philosopher.label}</span>
+        </div>
+
       </div>
     </div>
   );
@@ -558,6 +582,7 @@ export const PhilosopherSection: React.FC<PhilosopherSectionProps> = ({
   scrollProgress,
   prefersReducedMotion,
   isTouch,
+  onOpenConstellation,
 }) => {
   // O texto acompanha o mesmo progresso do retrato: profundidade contínua,
   // sem chegada anunciada nem atrasos escalonados.
@@ -570,21 +595,22 @@ export const PhilosopherSection: React.FC<PhilosopherSectionProps> = ({
       data-philosopher={philosopher.name}
       data-position={philosopher.position}
     >
+      <SectionConstellation name={philosopher.name} />
       <div className="philosopher-stage">
       <PhilosopherPortrait
         philosopher={philosopher}
         scrollProgress={scrollProgress}
         prefersReducedMotion={prefersReducedMotion}
         isTouch={isTouch}
+        onOpenConstellation={onOpenConstellation}
       />
 
       <div
         className="philosopher-content"
         style={{
           opacity: 0.6 + 0.4 * depth,
-          transform: `translate3d(0, ${(10 * (1 - depth)).toFixed(2)}px, 0)`,
           filter: `blur(${(3 * (1 - depth)).toFixed(2)}px)`,
-          transition: prefersReducedMotion ? 'none' : 'opacity 0.12s linear, transform 0.12s linear, filter 0.12s linear',
+          transition: prefersReducedMotion ? 'none' : 'opacity 0.12s linear, filter 0.12s linear',
         }}
       >
         <div className="philosopher-meta" style={{ marginBottom: '16px' }}>

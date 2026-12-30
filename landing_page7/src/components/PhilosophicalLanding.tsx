@@ -3,6 +3,8 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import Image from 'next/image';
 import { ParallaxSystem } from './ParallaxLayer';
+import { DepthShapes, moveDepthShapes, resetDepthShapes } from './DepthShapes';
+import { SectionConstellation } from './SectionConstellation';
 import { AtmosphereCanvas, PHILOSOPHER_CONSTELLATIONS } from './AtmosphereCanvas';
 import { ContentBlock, Quote, Fragment, PhilosophicalFragment, SectionDivider } from './ContentBlock';
 import { PhilosopherSection, philosophersData } from './PhilosopherImage';
@@ -12,21 +14,6 @@ import { PerformanceGuard } from './PerformanceGuard';
 import { InstructionsButton } from './InstructionsButton';
 import { MusicPlayer } from './MusicPlayer';
 import { HonorableMentions, HONORABLE_MENTIONS } from './HonorableMentions';
-
-const FLOATING_SHAPES = [
-  { top: '12%', left: '8%', width: '140px', height: '140px', borderRadius: '16px', rotate: '12deg', type: 'geometric', anim: 'float-geometric' },
-  { top: '62%', left: '78%', width: '90px', height: '90px', borderRadius: '50%', rotate: '0deg', type: 'organic', anim: 'float-organic' },
-  { top: '28%', left: '88%', width: '70px', height: '70px', borderRadius: '50%', rotate: '-25deg', type: 'geometric', anim: 'float-geometric' },
-  { top: '18%', left: '3%', width: '2px', height: '120px', borderRadius: '0', rotate: '0deg', type: 'line', anim: 'float-line-v' },
-  { top: '82%', left: '92%', width: '120px', height: '2px', borderRadius: '0', rotate: '0deg', type: 'line', anim: 'float-line-h' },
-  { top: '48%', left: '12%', width: '110px', height: '110px', borderRadius: '30% 70% 70% 30% / 30% 30% 70% 70%', rotate: '15deg', type: 'organic', anim: 'float-organic' },
-];
-
-const SHAPE_CLASS: Record<string, string> = {
-  geometric: 'geometric-shape',
-  organic: 'organic-blob',
-  line: 'ethereal-line',
-};
 
 // hero + filósofos + blocos de reflexão (block-0 … block-4). Mantém o rail
 // correto mesmo no HTML inicial, antes de o efeito de medição correr.
@@ -42,33 +29,6 @@ const EINSTEIN_PROFILE = {
   color: '#d4a574',
   school: 'Física / Relatividade',
 };
-
-const FloatingElements: React.FC<{ depth: number; prefersReducedMotion: boolean }> = ({ depth, prefersReducedMotion }) => (
-  <div
-    className="layer-floating-elements"
-    style={{
-      opacity: depth === 2 ? 0.6 : 0.3,
-      filter: depth === 4 ? 'blur(2px)' : 'none',
-    }}
-    aria-hidden="true"
-  >
-    {FLOATING_SHAPES.map((el, i) => (
-      <div
-        key={i}
-        className={`floating-element ${SHAPE_CLASS[el.type]}`}
-        style={{
-          top: el.top,
-          left: el.left,
-          width: el.width,
-          height: el.height,
-          borderRadius: el.borderRadius,
-          transform: `rotate(${el.rotate})`,
-          animation: prefersReducedMotion ? 'none' : `${el.anim} ${15 + depth * 2}s ease-in-out infinite`,
-        }}
-      />
-    ))}
-  </div>
-);
 
 export const PhilosophicalLanding: React.FC = () => {
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
@@ -199,6 +159,8 @@ export const PhilosophicalLanding: React.FC = () => {
   // parallax system (ninja technique). Layer transforms never re-render React;
   // a emergência é lida diretamente do scroll, não de um estado de velocity.
   const systemRef = useRef<HTMLDivElement>(null);
+  const backShapesRef = useRef<HTMLDivElement>(null);
+  const frontShapesRef = useRef<HTMLDivElement>(null);
   const motionRef = useRef({ sy: 0, mx: 0, my: 0, tmx: 0, tmy: 0 });
   const sectionsRef = useRef<Array<{ name: string; top: number; height: number }>>([]);
   const [philosopherProgress, setPhilosopherProgress] = useState<Record<string, number>>({});
@@ -463,8 +425,6 @@ export const PhilosophicalLanding: React.FC = () => {
         el.style.setProperty('--mx', '0');
         el.style.setProperty('--my', '0');
       }
-      document.documentElement.style.setProperty('--mx', '0');
-      document.documentElement.style.setProperty('--my', '0');
       const onScroll = () => updateProgress(window.scrollY);
       window.addEventListener('scroll', onScroll, { passive: true });
       return () => window.removeEventListener('scroll', onScroll);
@@ -476,7 +436,50 @@ export const PhilosophicalLanding: React.FC = () => {
     };
     if (!isTouch) window.addEventListener('mousemove', onMove, { passive: true });
 
+    // Recarregar a meio da página não deve fazer o cenário correr desde o topo.
+    m.sy = window.scrollY;
+    let shapesKey = '';
+    const written = new Map<HTMLElement, string>();
+
+    // Profundidade de cada página: --d é a distância (em ecrãs) entre o centro
+    // da página e o centro do viewport. 1 = ainda no fundo, 0 = à nossa frente,
+    // -1 = já passou por nós. Só as páginas próximas recebem escritas; todos os
+    // planos (CSS) derivam daqui sem re-render React nem leituras de layout.
+    const applyDepth = () => {
+      const vh = window.innerHeight;
+      const mx = m.mx.toFixed(4);
+      const my = m.my.toFixed(4);
+      for (const stop of navStopsRef.current) {
+        const d = (stop.top + stop.height / 2 - m.sy - vh / 2) / vh;
+        const reach = 0.75 + stop.height / vh / 2;
+        const near = Math.abs(d) < reach;
+        const last = written.get(stop.el);
+        if (!near) {
+          if (last !== undefined) {
+            stop.el.classList.remove('is-near');
+            written.delete(stop.el);
+          }
+          continue;
+        }
+        const key = `${d.toFixed(4)}|${mx}|${my}`;
+        if (key === last) continue;
+        if (last === undefined) stop.el.classList.add('is-near');
+        written.set(stop.el, key);
+        stop.el.style.setProperty('--d', d.toFixed(4));
+        stop.el.style.setProperty('--mx', mx);
+        stop.el.style.setProperty('--my', my);
+      }
+
+      const nextShapesKey = `${m.sy.toFixed(1)}|${mx}|${my}|${vh}`;
+      if (nextShapesKey !== shapesKey) {
+        shapesKey = nextShapesKey;
+        moveDepthShapes(backShapesRef.current, m, vh);
+        moveDepthShapes(frontShapesRef.current, m, vh);
+      }
+    };
+
     let raf = 0;
+    let lastFrame = performance.now();
     const loop = () => {
       if (isTouch) {
         const t = performance.now();
@@ -484,10 +487,16 @@ export const PhilosophicalLanding: React.FC = () => {
         m.tmy = 0;
       }
       const target = window.scrollY;
-      m.sy += (target - m.sy) * 0.12;
+      // Suavização por tempo, não por frame: a inércia é a mesma a 30, 60 ou
+      // 144 Hz (e uma máquina lenta não arrasta o cenário atrás do scroll).
+      const frameNow = performance.now();
+      const frames = Math.min(6, (frameNow - lastFrame) / 16.7);
+      lastFrame = frameNow;
+      const ease = (rate: number) => 1 - Math.pow(1 - rate, frames);
+      m.sy += (target - m.sy) * ease(0.12);
       if (Math.abs(target - m.sy) < 0.5) m.sy = target;
-      m.mx += (m.tmx - m.mx) * 0.08;
-      m.my += (m.tmy - m.my) * 0.08;
+      m.mx += (m.tmx - m.mx) * ease(0.08);
+      m.my += (m.tmy - m.my) * ease(0.08);
 
       const el = systemRef.current;
       if (el) {
@@ -495,10 +504,7 @@ export const PhilosophicalLanding: React.FC = () => {
         el.style.setProperty('--mx', m.mx.toFixed(4));
         el.style.setProperty('--my', m.my.toFixed(4));
       }
-      // Expose mouse CSS vars on the root so every portrait can read them
-      // without React props (compositor-only, no re-render).
-      document.documentElement.style.setProperty('--mx', m.mx.toFixed(4));
-      document.documentElement.style.setProperty('--my', m.my.toFixed(4));
+      applyDepth();
 
       const now = performance.now();
       const needsProgressUpdate = now - rafStateRef.current.lastProgressUpdate > PROGRESS_UPDATE_MS;
@@ -528,6 +534,12 @@ export const PhilosophicalLanding: React.FC = () => {
       cancelAnimationFrame(raf);
       document.removeEventListener('visibilitychange', onVisibility);
       if (!isTouch) window.removeEventListener('mousemove', onMove);
+      for (const { el } of navStopsRef.current) {
+        el.classList.remove('is-near');
+        ['--d', '--mx', '--my'].forEach((name) => el.style.removeProperty(name));
+      }
+      resetDepthShapes(backShapesRef.current);
+      resetDepthShapes(frontShapesRef.current);
     };
   }, [prefersReducedMotion, isTouch, updateProgress]);
 
@@ -708,22 +720,14 @@ export const PhilosophicalLanding: React.FC = () => {
     };
   }, [prefersReducedMotion, updateProgress, openConstellation, travelTo, cancelTravel]);
 
-  const renderLayer = useCallback(
-    (config: { depth: number }) =>
-      config.depth === 2 || config.depth === 4 ? (
-        <FloatingElements depth={config.depth} prefersReducedMotion={prefersReducedMotion} />
-      ) : null,
-    [prefersReducedMotion]
-  );
-
-  const openEinsteinConstellation = () => {
-    if (openConstellation !== null) return;
+  const openFromPortrait = (name: string, portrait: HTMLElement | null) => {
+    if (openConstellation !== null || PHILOSOPHER_CONSTELLATIONS[name] === undefined) return;
     returnScrollRef.current = window.scrollY;
-    lastFocusRef.current = document.querySelector<HTMLElement>('.final-portrait');
+    lastFocusRef.current = portrait;
     if (document.startViewTransition && !prefersReducedMotion) {
-      document.startViewTransition(() => setOpenConstellation(EINSTEIN_PROFILE.name));
+      document.startViewTransition(() => setOpenConstellation(name));
     } else {
-      setOpenConstellation(EINSTEIN_PROFILE.name);
+      setOpenConstellation(name);
     }
   };
 
@@ -733,15 +737,19 @@ export const PhilosophicalLanding: React.FC = () => {
       <div className="travel-veil" aria-hidden="true" />
 
       {/* Ambient dust field behind everything */}
-      <AtmosphereCanvas prefersReducedMotion={prefersReducedMotion} />
+      <AtmosphereCanvas prefersReducedMotion={prefersReducedMotion} motionRef={motionRef} />
 
       {/* Parallax System - 8 depth layers, motion via CSS vars + rAF lerp */}
       <ParallaxSystem
         prefersReducedMotion={prefersReducedMotion}
         isTouch={isTouch}
         systemRef={systemRef}
-        renderLayer={renderLayer}
       />
+
+      {/* Formas do plano de fundo e do primeiro plano: as de trás andam mais
+          devagar do que o texto, as da frente passam mais depressa. */}
+      <DepthShapes plane="back" containerRef={backShapesRef} prefersReducedMotion={prefersReducedMotion} />
+      <DepthShapes plane="front" containerRef={frontShapesRef} prefersReducedMotion={prefersReducedMotion} />
 
       <main className="content-wrapper" style={{ position: 'relative', zIndex: 10 }}>
         {/* Hero Section */}
@@ -780,8 +788,14 @@ export const PhilosophicalLanding: React.FC = () => {
             opacity: 0,
             animation: prefersReducedMotion ? 'none' : 'heroReveal 1.8s cubic-bezier(0.22, 1, 0.36, 1) 0.4s forwards',
           }}>
-            Entre o Ser<br />
-            <span style={{ color: 'var(--accent-gold)' }}>e o Parecer</span>
+            <span className="hero-ser">Entre o Ser</span>{' '}
+            <span className="hero-parecer" style={{ color: 'var(--accent-gold)' }}>
+              {/* O "parecer" nunca coincide consigo próprio: dois ecos em
+                  planos mais fundos separam-se com o cursor e com o scroll. */}
+              <span className="hero-eco hero-eco--fundo" aria-hidden="true">e o Parecer</span>
+              <span className="hero-eco" aria-hidden="true">e o Parecer</span>
+              e o Parecer
+            </span>
           </h1>
 
           <p className="hero-subtitle" style={{
@@ -850,6 +864,7 @@ export const PhilosophicalLanding: React.FC = () => {
             scrollProgress={philosopherProgress[philosopher.name] || 0}
             prefersReducedMotion={prefersReducedMotion}
             isTouch={isTouch}
+            onOpenConstellation={openFromPortrait}
           />
         ))}
 
@@ -893,21 +908,15 @@ export const PhilosophicalLanding: React.FC = () => {
         <SectionDivider />
 
         <ContentBlock className="final-block">
+          <SectionConstellation name={EINSTEIN_PROFILE.name} />
           <button
             type="button"
             className="final-portrait"
             aria-label="Abrir a constelação de Albert Einstein"
-            onClick={openEinsteinConstellation}
+            onClick={(e) => openFromPortrait(EINSTEIN_PROFILE.name, e.currentTarget)}
           >
-            <Image
-              src="/filosofos/einstein.jpg"
-              alt=""
-              width={180}
-              height={180}
-              sizes="180px"
-              quality={75}
-              decoding="async"
-            />
+            <Image className="final-wall" src="/filosofos/camadas/einstein-fundo.webp" alt="" fill sizes="280px" decoding="async" />
+            <Image className="final-person" src="/filosofos/camadas/einstein.webp" alt="" fill sizes="280px" quality={82} decoding="async" />
           </button>
           <Quote
             text="O fim do conhecimento é o início da admiração."

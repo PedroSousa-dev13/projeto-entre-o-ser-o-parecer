@@ -14,6 +14,10 @@ interface Star {
   phase: number;
   color: string;
   sprite: number;
+  // Posição projetada no frame anterior, para o rasto.
+  px: number;
+  py: number;
+  pz: number;
 }
 
 interface Meteor {
@@ -217,6 +221,18 @@ const makeRandom = (seed: number) => () => {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
 
+// Câmara. O céu é um volume: cada estrela tem uma distância z em (0, 1] e o
+// scroll faz a câmara avançar. A projeção 1/z dá a profundidade sozinha — as
+// longínquas quase não mexem, as próximas abrem para fora e passam por nós.
+const DIVE_PER_PX = 0.00024;       // avanço por píxel de scroll (~0,2 por página)
+const DIVE_PER_MS = 1 / 150000;    // deriva em repouso, quase impercetível
+const RISE_PER_PX = 0.00006;       // subida vertical da câmara
+const NEAR_Z = 0.24;               // distância do plano mais próximo
+const MOUSE_SHIFT = 34;            // desvio (px) do plano mais longínquo
+const CONSTELLATION_DIVE = 0.3;    // avanço ao entrar numa constelação
+
+const fract = (n: number) => n - Math.floor(n);
+
 // Pre-rendered glow sprites. Creating a radial gradient for every star on
 // every frame was the single biggest cost of this canvas (hundreds of
 // gradient objects per frame). One sprite per colour is drawn with drawImage
@@ -241,11 +257,37 @@ const makeStarSprite = (color: string): HTMLCanvasElement => {
   return sprite;
 };
 
+// O mesmo para as nebulosas: três gradientes do tamanho do ecrã por frame
+// passam a três drawImage.
+const NEBULA_SPRITE_SIZE = 256;
+const makeNebulaSprite = (color: string): HTMLCanvasElement => {
+  const sprite = document.createElement('canvas');
+  sprite.width = sprite.height = NEBULA_SPRITE_SIZE;
+  const sctx = sprite.getContext('2d');
+  if (sctx) {
+    const c = NEBULA_SPRITE_SIZE / 2;
+    const g = sctx.createRadialGradient(c, c, 0, c, c, c);
+    g.addColorStop(0, `rgba(${color}, 1)`);
+    g.addColorStop(0.5, `rgba(${color}, 0.4)`);
+    g.addColorStop(1, `rgba(${color}, 0)`);
+    sctx.fillStyle = g;
+    sctx.fillRect(0, 0, NEBULA_SPRITE_SIZE, NEBULA_SPRITE_SIZE);
+  }
+  return sprite;
+};
+
+interface AtmosphereCanvasProps {
+  prefersReducedMotion: boolean;
+  /** Scroll e rato já suavizados pelo loop da página. */
+  motionRef: React.RefObject<{ sy: number; mx: number; my: number }>;
+}
+
 /**
- * Deepest background: a quiet star field with drifting nebulae and meteors.
+ * Deepest background: a star volume the scroll flies through, with drifting
+ * nebulae and meteors.
  * Constellation figures live in their own dedicated overlay pages.
  */
-export const AtmosphereCanvas: React.FC<{ prefersReducedMotion: boolean }> = ({ prefersReducedMotion }) => {
+export const AtmosphereCanvas: React.FC<AtmosphereCanvasProps> = ({ prefersReducedMotion, motionRef }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -261,12 +303,11 @@ export const AtmosphereCanvas: React.FC<{ prefersReducedMotion: boolean }> = ({ 
     let raf = 0;
     let lastT = 0;
     let lastDrawAt = 0;
-    let lastSy = window.scrollY;
+    let openDive = 0;
     let nextMeteorAt = 2500;
     const random = makeRandom(77123);
     const sprites = STAR_COLORS.map(makeStarSprite);
-    // Modo recuperação depois de um F5 seguinte a uma sessão lenta.
-    const safeMode = document.documentElement.dataset.perfRecovery === '1';
+    const nebulaSprites = NEBULAE.map((n) => makeNebulaSprite(n.color));
 
     const size = () => {
       // 1.5x is plenty for a soft star field and cuts fill rate by ~44%
@@ -279,11 +320,13 @@ export const AtmosphereCanvas: React.FC<{ prefersReducedMotion: boolean }> = ({ 
       cx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       const seeded = makeRandom(20261124);
-      const count = Math.round(Math.min(360, (W * H) / 6000));
+      // Mais estrelas do que antes, mas só ~metade cai dentro do ecrã em cada
+      // instante: as restantes são descartadas antes de desenhar.
+      const count = Math.round(Math.min(900, (W * H) / 2000));
       stars = Array.from({ length: count }, () => ({
         nx: seeded(),
         ny: seeded(),
-        z: 0.25 + seeded() * 0.75,
+        z: seeded(),
         // Smaller stars stay subtle; the biggest ones can be a real point of
         // interest in the field.
         r: 0.3 + seeded() * 1.5,
@@ -292,6 +335,9 @@ export const AtmosphereCanvas: React.FC<{ prefersReducedMotion: boolean }> = ({ 
         phase: seeded() * Math.PI * 2,
         color: STAR_COLORS[Math.floor(seeded() * STAR_COLORS.length)],
         sprite: 0,
+        px: 0,
+        py: 0,
+        pz: -1,
       }));
       for (const star of stars) {
         star.sprite = STAR_COLORS.indexOf(star.color);
@@ -330,47 +376,78 @@ export const AtmosphereCanvas: React.FC<{ prefersReducedMotion: boolean }> = ({ 
       const dt = Math.min(0.05, Math.max(0, (t - lastT) / 1000));
       lastT = t;
       lastDrawAt = t;
-      const sy = prefersReducedMotion ? 0 : window.scrollY;
-      const vy = sy - lastSy;
-      lastSy = sy;
-      const traveling = document.documentElement.classList.contains('page-traveling');
+      const root = document.documentElement;
+      // Modo recuperação depois de um F5 seguinte a uma sessão lenta. Lido aqui
+      // porque o PerformanceGuard só o ativa depois de este efeito arrancar.
+      const safeMode = root.dataset.perfRecovery === '1';
+      const traveling = root.classList.contains('page-traveling');
       const boost = traveling ? 2.4 : 1;
+      const motion = motionRef.current;
+      const sy = motion?.sy ?? 0;
+      const mx = motion?.mx ?? 0;
+      const my = motion?.my ?? 0;
+
+      // Abrir uma constelação aproxima-nos do mesmo céu; fechá-la recua.
+      openDive += ((root.dataset.constelacaoAberta ? CONSTELLATION_DIVE : 0) - openDive) * 0.05;
+      const dive = sy * DIVE_PER_PX + t * DIVE_PER_MS + openDive;
+      const rise = sy * RISE_PER_PX;
 
       cx.clearRect(0, 0, W, H);
 
       cx.save();
       cx.globalCompositeOperation = 'screen';
-      for (const n of NEBULAE) {
-        const x = n.nx * W + Math.sin(t / 13000 + n.ny * 7) * 24 - sy * 0.008;
-        const y = n.ny * H + Math.cos(t / 16000 + n.nx * 9) * 20 - sy * 0.018;
-        const r = n.r * Math.max(W, H);
-        const g = cx.createRadialGradient(x, y, 0, x, y, r);
-        g.addColorStop(0, `rgba(${n.color}, ${n.a * boost})`);
-        g.addColorStop(0.5, `rgba(${n.color}, ${n.a * 0.4 * boost})`);
-        g.addColorStop(1, `rgba(${n.color}, 0)`);
-        cx.fillStyle = g;
-        cx.fillRect(x - r, y - r, r * 2, r * 2);
+      const nebulaBase = Math.max(W, H);
+      for (let i = 0; i < NEBULAE.length; i++) {
+        const n = NEBULAE[i];
+        // Oscilação limitada: as nebulosas nunca saem de cena, por longa que
+        // seja a página.
+        const x = n.nx * W + Math.sin(t / 13000 + n.ny * 7) * 24 + Math.sin(sy * 0.0007 + i * 2) * 90 + mx * 40;
+        const y = n.ny * H + Math.cos(t / 16000 + n.nx * 9) * 20 + Math.sin(sy * 0.0009 + i * 1.3) * 110 + my * 26;
+        const r = n.r * nebulaBase * (1 + 0.14 * Math.sin(sy * 0.0008 + i * 2.4));
+        cx.globalAlpha = n.a * boost;
+        cx.drawImage(nebulaSprites[i], x - r, y - r, r * 2, r * 2);
       }
       cx.restore();
 
-      for (let i = 0; i < stars.length; i++) {
+      const midX = W / 2;
+      const midY = H / 2;
+      // 1.2: as estrelas do plano mais fundo dão a volta já fora do ecrã.
+      const spreadX = W * 1.2;
+      const spreadY = H * 1.2;
+      const shown = safeMode ? stars.length / 2 : stars.length;
+
+      for (let i = 0; i < shown; i++) {
         const s = stars[i];
-        const x = ((s.nx * W + Math.sin(t / 9000 + s.phase) * 8 - sy * 0.006 * s.z) % W + W) % W;
-        const y = ((s.ny * H - t / 1000 * (0.1 + s.z * 0.25) - sy * 0.014 * s.z) % H + H) % H;
+        const z = 1 - fract(dive + s.z);
+        const zoom = 1 / (NEAR_Z + (1 - NEAR_Z) * z);
+        const drift = Math.sin(t / 9000 + s.phase) * 6;
+        const x = midX + ((s.nx - 0.5) * spreadX + drift + mx * MOUSE_SHIFT) * zoom;
+        const y = midY + ((fract(s.ny - rise) - 0.5) * spreadY + my * MOUSE_SHIFT * 0.7) * zoom;
+        const prevX = s.px;
+        const prevY = s.py;
+        const wrapped = s.pz < 0 || Math.abs(z - s.pz) > 0.5;
+        s.px = x;
+        s.py = y;
+        s.pz = z;
+        if (x < -40 || x > W + 40 || y < -40 || y > H + 40) continue;
+
         const brightness = Math.min(s.mag / 2.4, 1);
         const wobble = Math.abs(Math.sin(t / 1900 + s.freq + s.phase * 4));
-        const tw = prefersReducedMotion
-          ? 0.9
-          : Math.min(1, 0.28 + 0.72 * brightness + 0.15 * wobble);
-        const alpha = (0.08 + s.z * 0.3) * tw;
-        const size = s.r * (0.6 + s.z) + (s.mag < 2.4 ? 1.2 : 0);
+        const tw = Math.min(1, 0.28 + 0.72 * brightness + 0.15 * wobble);
+        // Nasce do escuro ao fundo e dissolve-se antes de tocar na câmara.
+        const near = 1 - z;
+        const fade = Math.min(1, (1 - near) * 7, near * 7);
+        const alpha = (0.2 + near * 0.34) * tw * fade;
+        if (alpha < 0.01) continue;
+        const core = s.r * (0.45 + 0.36 * zoom);
+        const size = core + (s.mag < 2.4 ? 1.2 : 0);
         const glowR = size * 2.4;
         const sprite = sprites[s.sprite] ?? sprites[0];
         cx.globalAlpha = alpha;
         cx.drawImage(sprite, x - glowR, y - glowR, glowR * 2, glowR * 2);
         cx.globalAlpha = 1;
         // Solid core: a point of clarity in the middle of the glow.
-        drawStarCore(x, y, s.r * (0.6 + s.z), s.color, alpha * 1.5);
+        drawStarCore(x, y, core, s.color, alpha * 1.5);
         if (s.mag < 2.4) {
           // The brightest stars carry a wider, fainter halo: depth and interest.
           const haloR = glowR * 2.4;
@@ -379,14 +456,21 @@ export const AtmosphereCanvas: React.FC<{ prefersReducedMotion: boolean }> = ({ 
           cx.globalAlpha = 1;
         }
 
-        if (!prefersReducedMotion && !safeMode && Math.abs(vy) > 2) {
-          const trail = Math.min(30, Math.abs(vy) * 0.28) * s.z * boost;
-          cx.strokeStyle = `rgba(${s.color}, ${alpha * 0.5})`;
-          cx.lineWidth = Math.max(0.6, s.r * 0.8);
-          cx.beginPath();
-          cx.moveTo(x, y);
-          cx.lineTo(x, y + Math.sign(vy) * trail);
-          cx.stroke();
+        if (!safeMode && !wrapped) {
+          // Rasto ao longo do percurso real da estrela: radial quando se
+          // mergulha, em vez de sempre vertical.
+          const dx = x - prevX;
+          const dy = y - prevY;
+          const moved = Math.hypot(dx, dy);
+          if (moved > 1.5) {
+            const trail = Math.min(70, moved * 2.6) / moved;
+            cx.strokeStyle = `rgba(${s.color}, ${alpha * 0.55})`;
+            cx.lineWidth = Math.max(0.6, core * 0.8);
+            cx.beginPath();
+            cx.moveTo(x, y);
+            cx.lineTo(x - dx * trail, y - dy * trail);
+            cx.stroke();
+          }
         }
       }
 
@@ -443,7 +527,7 @@ export const AtmosphereCanvas: React.FC<{ prefersReducedMotion: boolean }> = ({ 
       document.removeEventListener('visibilitychange', onVisibility);
       cancelAnimationFrame(raf);
     };
-  }, [prefersReducedMotion]);
+  }, [prefersReducedMotion, motionRef]);
 
   return (
     <canvas
