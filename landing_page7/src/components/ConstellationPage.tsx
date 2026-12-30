@@ -240,6 +240,11 @@ export const ConstellationPage: React.FC<ConstellationPageProps> = ({ philosophe
     // moving on picks the tilt up over a fraction of a second, and removing
     // the pointer lets it settle back to the quiet idle rotation instead of
     // snapping to normal.
+    // When the pointer crosses a line, a travelling light pulses along the line
+    // from the entry point out to each vertex. The records outlive the frame:
+    // created inside draw() they restarted every time and the light stood still.
+    const TRAIL_MS = 900;
+    const trails = new Map<string, { start: number; lastSeen: number }>();
     let smoothedAy = 0;
     let smoothedAx = 0;
     let lastTiltAt = 0;
@@ -344,15 +349,15 @@ export const ConstellationPage: React.FC<ConstellationPageProps> = ({ philosophe
 
       // The background of a constellation page is the fixed atmosphere
       // canvas rendered by PhilosophicalLanding (dynamic stars/nebulae). The
-      // figure itself is pointer-independent too: the pointer only lights the
-      // individual lines under it (see drawEdges).
-      const mx = 0;
-      const my = 0;
+      // figure turns towards the pointer, so the stars' own distances show;
+      // the lines under it still light one by one (see drawEdges).
+      const mx = mouse.current.inside ? clamp(mouse.current.x / W - 0.5, -0.5, 0.5) : 0;
+      const my = mouse.current.inside ? clamp(mouse.current.y / H - 0.5, -0.5, 0.5) : 0;
       // Ease-out of ~0.3s: modest amplitude, gentle entry, gentle return.
-      const tiltK = clamp((now - lastTiltAt) / 300, 0.06, 1);
+      const tiltK = clamp((now - lastTiltAt) / 300, 0.03, 0.2);
       lastTiltAt = now;
-      const targetAy = mx * 0.12 + (reduced ? 0 : Math.sin(t * 0.18) * 0.015);
-      const targetAx = -my * 0.09 + (reduced ? 0 : Math.cos(t * 0.14) * 0.011);
+      const targetAy = (reduced ? 0 : mx * 0.62) + (reduced ? 0 : Math.sin(t * 0.18) * 0.015);
+      const targetAx = (reduced ? 0 : -my * 0.46) + (reduced ? 0 : Math.cos(t * 0.14) * 0.011);
       smoothedAy += (targetAy - smoothedAy) * tiltK;
       smoothedAx += (targetAx - smoothedAx) * tiltK;
       const ay = smoothedAy;
@@ -371,7 +376,7 @@ export const ConstellationPage: React.FC<ConstellationPageProps> = ({ philosophe
       const spanX = Math.max(0.001, maxX - minX);
       const spanY = Math.max(0.001, maxY - minY);
       const fit = Math.min((W * 0.74) / spanX, (H * 0.74) / spanY);
-      const zScale = fit * 0.35;
+      const zScale = fit * 0.55;
       const focal = fit * 2.6;
       const cx = W / 2;
       const cy = H / 2;
@@ -396,8 +401,9 @@ export const ConstellationPage: React.FC<ConstellationPageProps> = ({ philosophe
 
       // ---- near dust: small twinkling specks on the foreground layer ----
       for (const mote of (safeMode ? motes.slice(0, 50) : motes)) {
-        const px = cx + mote.nx * W * 0.55 * (0.82 + mote.z * 0.3);
-        const py = cy + mote.ny * H * 0.55 * (0.82 + mote.z * 0.3);
+        // Nearer specks answer more to the tilt: dust in front of the figure.
+        const px = cx + mote.nx * W * 0.55 * (0.82 + mote.z * 0.3) + ay * mote.z * 150;
+        const py = cy + mote.ny * H * 0.55 * (0.82 + mote.z * 0.3) - ax * mote.z * 150;
         const twinkle = reduced ? 0.75 : 0.55 + 0.45 * Math.sin(t * 0.9 + mote.phase);
         ctx.fillStyle = `rgba(${mote.color}, ${(mote.a * twinkle * rv).toFixed(3)})`;
         ctx.beginPath();
@@ -436,15 +442,10 @@ export const ConstellationPage: React.FC<ConstellationPageProps> = ({ philosophe
       // Generous enough to catch a thin branch without hunting for the exact
       // pixel, but still local: only the branch under the pointer responds.
       const hitRadius = clamp(Math.min(W, H) * 0.042, 20, 30);
-      // When the pointer crosses a line, a travelling light pulses along the
-      // line from the entry point out to each vertex: the highlight happens
-      // through the motion, not as an instant switch.
-      const TRAIL_DURATION = 0.9;
-      const trails = new Map<string, { start: number; lastSeen: number }>();
 
       const drawPulse = (from: { x: number; y: number }, to: { x: number; y: number }, p: number) => {
         const len = Math.hypot(to.x - from.x, to.y - from.y) || 1;
-        const amount = clamp(p, 0, 1) * Math.min(26, len);
+        const amount = clamp(p, 0, 1) * len;
         const px = from.x + ((to.x - from.x) / len) * amount;
         const py = from.y + ((to.y - from.y) / len) * amount;
         const alpha = clamp(1 - p, 0.4, 0.98);
@@ -500,10 +501,10 @@ export const ConstellationPage: React.FC<ConstellationPageProps> = ({ philosophe
           ctx.lineDashOffset = dashOffset;
           ctx.strokeStyle = hovered
             ? 'rgba(250, 246, 240, 0.95)'
-            : `rgba(212, 165, 116, ${alpha})`;
+            : `rgba(${constellation.color}, ${alpha})`;
           ctx.lineWidth = hovered ? 2.4 : 1.15;
           ctx.shadowBlur = hovered ? 20 : 9;
-          ctx.shadowColor = hovered ? 'rgba(250, 246, 240, 0.8)' : 'rgba(212, 165, 116, 0.4)';
+          ctx.shadowColor = hovered ? 'rgba(250, 246, 240, 0.8)' : `rgba(${constellation.color}, 0.4)`;
           ctx.beginPath();
           ctx.moveTo(p1.x, p1.y);
           ctx.lineTo(p2.x, p2.y);
@@ -514,7 +515,7 @@ export const ConstellationPage: React.FC<ConstellationPageProps> = ({ philosophe
           if (hovered) {
             const rec = trails.get(`${a}-${b}`);
             if (rec) {
-              const p = clamp((now - rec.start) / TRAIL_DURATION, 0, 1);
+              const p = clamp((now - rec.start) / TRAIL_MS, 0, 1);
               const entry = pointOnSegment(mouse.current.x, mouse.current.y, p1.x, p1.y, p2.x, p2.y);
               drawPulse(entry, p2, p);
               drawPulse(entry, p1, p);
@@ -525,8 +526,35 @@ export const ConstellationPage: React.FC<ConstellationPageProps> = ({ philosophe
 
       // Drop the trails once the pointer has been away for a while.
       trails.forEach((rec, id) => {
-        if (now - rec.lastSeen > 1.4) trails.delete(id);
+        if (now - rec.lastSeen > 140) trails.delete(id);
       });
+
+      // The same figure further back: it slides against the front one as the
+      // sky turns, which is what makes the tilt read as distance.
+      const farther = points.map((p) =>
+        project(
+          { x: (p.x - midX) * fit * 1.12, y: (p.y - midY) * fit * 1.12, z: p.z * zScale - fit * 0.75 },
+          ay,
+          ax,
+          cx,
+          cy,
+          focal
+        )
+      );
+      ctx.strokeStyle = `rgba(${constellation.color}, ${(0.16 * rv * revealProgress).toFixed(3)})`;
+      ctx.fillStyle = `rgba(${constellation.color}, ${(0.34 * rv).toFixed(3)})`;
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      for (const [a, b] of principalEdges) {
+        ctx.moveTo(farther[a].x, farther[a].y);
+        ctx.lineTo(farther[b].x, farther[b].y);
+      }
+      ctx.stroke();
+      for (const p of farther) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
 
       drawEdges(principalEdges);
 
@@ -578,7 +606,11 @@ export const ConstellationPage: React.FC<ConstellationPageProps> = ({ philosophe
           if (star.name) {
             ctx.fillStyle = `rgba(250, 246, 240, ${(0.6 * rv).toFixed(3)})`;
             ctx.font = `${font}px "JetBrains Mono", ui-monospace, monospace`;
-            ctx.fillText(star.name, p.x + 10, p.y + (i % 2 === 0 ? -font : font + 6));
+            // Junto à margem direita o nome passa para a esquerda da estrela.
+            const flip = p.x + 14 + ctx.measureText(star.name).width > W;
+            ctx.textAlign = flip ? 'right' : 'left';
+            ctx.fillText(star.name, p.x + (flip ? -10 : 10), p.y + (i % 2 === 0 ? -font : font + 6));
+            ctx.textAlign = 'left';
           }
         });
 
@@ -688,7 +720,7 @@ export const ConstellationPage: React.FC<ConstellationPageProps> = ({ philosophe
             {isTouch ? 'Toque nas linhas — cada uma acende' : 'Passa o cursor nas linhas — cada uma acende'}
           </p>
 
-          <div className="constellation-back" tabIndex={0} role="button" onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })); } }}>
+          <div className="constellation-back" tabIndex={0} role="button" onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })); } }}>
             <span className="constellation-key">←</span>
             voltar
           </div>
