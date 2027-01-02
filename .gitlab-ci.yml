@@ -1,17 +1,21 @@
-# Runner local Windows (executor shell)
+# GitLab Pages: publish the gh-pages build under the
+# /pessoal/projeto-entre-o-ser-o-parecer/ path prefix.
+image: alpine:3.20
+
 stages:
   - pages
 
 pages:
   stage: pages
+  tags:
+    - saas-linux-small-amd64
   script:
+    - apk add --no-cache git
     - git fetch --no-tags --depth=1 origin gh-pages
-    - New-Item -ItemType Directory -Force -Path public | Out-Null
-    - git archive --format=tar --output=site.tar FETCH_HEAD
-    - tar -xf site.tar -C public
-    - Remove-Item -Force site.tar
-    - $files = Get-ChildItem -Path public -Recurse -File | Select-String -SimpleMatch '/ENTRE-O-SER-O-PARECER' -List -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Path
-    - if ($files) { foreach ($f in $files) { $c = [System.IO.File]::ReadAllText($f); [System.IO.File]::WriteAllText($f, $c.Replace('/ENTRE-O-SER-O-PARECER', '/pessoal/projeto-entre-o-ser-o-parecer')) } }
+    - mkdir -p public
+    - git archive --format=tar FETCH_HEAD | tar -x -C public
+    - |
+      find public -type f \( -name '*.html' -o -name '*.txt' -o -name '*.js' -o -name '*.css' -o -name '*.json' -o -name '*.xml' -o -name '*.svg' \) -exec sed -i 's|/projeto-entre-o-ser-o-parecer|/pessoal/projeto-entre-o-ser-o-parecer|g' {} +
   artifacts:
     paths:
       - public
